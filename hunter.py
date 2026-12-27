@@ -28,6 +28,12 @@ class TransportError(RuntimeError):
     pass
 
 
+def names(name, default):
+    """Comma-separated setting as an ordered list without duplicates."""
+    items = (item.strip() for item in os.getenv(name, default).split(","))
+    return list(dict.fromkeys(item for item in items if item))
+
+
 def required(name):
     value = os.getenv(name, "").strip()
     if not value:
@@ -151,8 +157,9 @@ def wait_action(api, action_id):
     raise RuntimeError("Creation action timed out; inspect Hetzner Console.")
 
 
-def report(api, telegram, name, server, server_type, price=None):
-    if server["server_type"]["name"] != server_type:
+def report(api, telegram, name, server, server_types, price=None):
+    server_type = server["server_type"]["name"]
+    if server_type not in server_types:
         raise RuntimeError("Existing server name belongs to a different type.")
     deadline = time.monotonic() + 180
     while server["status"] in ("initializing", "starting") and time.monotonic() < deadline:
@@ -192,20 +199,19 @@ def run(args):
 
     api = Hetzner(required("HCLOUD_TOKEN"))
     name = os.getenv("SERVER_NAME", "openclaw-01")
-    server_type = os.getenv("SERVER_TYPE", "cx33")
+    server_types = names("SERVER_TYPE", "cx33")
     image = os.getenv("SERVER_IMAGE", "ubuntu-24.04")
-    preferences = list(dict.fromkeys(os.getenv("LOCATIONS", "nbg1,fsn1,hel1").split(",")))
-    preferences = [item.strip() for item in preferences if item.strip()]
+    preferences = names("LOCATIONS", "nbg1,fsn1,hel1")
     limit = Decimal(os.getenv("MAX_MONTHLY_EUR", "12"))
     interval = int(os.getenv("POLL_SECONDS", "60"))
-    if not preferences or not limit.is_finite() or limit <= 0 or interval < 30:
-        raise RuntimeError("Set locations, positive budget and POLL_SECONDS >= 30.")
+    if not server_types or not preferences or not limit.is_finite() or limit <= 0 or interval < 30:
+        raise RuntimeError("Set server types, locations, positive budget and POLL_SECONDS >= 30.")
 
     if args.provision:
         # Use a fixed server name and refuse any duplicate on restart.
         existing = api.by_name("servers", name)
         if existing:
-            report(api, telegram, name, existing, server_type)
+            report(api, telegram, name, existing, server_types)
             return
         if STATE.exists():
             raise RuntimeError(
@@ -219,18 +225,23 @@ def run(args):
         raise RuntimeError("SSH key or firewall not found in this project.")
 
     if args.provision:
-        telegram.send(f"Hunter armed: {server_type}, {', '.join(preferences)}, "
+        telegram.send(f"Hunter armed: {', '.join(server_types)}, {', '.join(preferences)}, "
                       f"base budget EUR {limit}/month incl. IPv4.")
     else:
         LOG.info("READ ONLY: no machines will be created.")
 
     while True:
         try:
-            spec = api.by_name("server_types", server_type)
-            if not spec:
-                raise RuntimeError(f"Unknown server type: {server_type}")
             pricing = api.get("/pricing")["pricing"]
-            choices = candidates(spec, pricing, preferences, limit)
+            # Type order wins over location order.
+            choices = []
+            for server_type in server_types:
+                spec = api.by_name("server_types", server_type)
+                if not spec:
+                    raise RuntimeError(f"Unknown server type: {server_type}")
+                LOG.info("Checking %s", server_type)
+                choices += [(server_type, location, price) for location, price
+                            in candidates(spec, pricing, preferences, limit)]
         except (TransportError, APIError) as exc:
             if isinstance(exc, APIError) and exc.status not in (429, 500, 502, 503, 504):
                 raise
@@ -240,14 +251,15 @@ def run(args):
             time.sleep(max(interval, 60))
             continue
         if args.provision:
-            for location, price in choices:
+            for server_type, location, price in choices:
                 existing = api.by_name("servers", name)
                 if existing:
-                    report(api, telegram, name, existing, server_type)
+                    report(api, telegram, name, existing, server_types)
                     return
                 # Record intent BEFORE making a billable request. Never blindly
                 # retry a create when its result is unknown (e.g. timeout).
-                write_state({"status": "pending", "name": name, "location": location})
+                write_state({"status": "pending", "name": name,
+                             "server_type": server_type, "location": location})
                 payload = {
                     "name": name, "server_type": server_type, "image": image,
                     "location": location, "ssh_keys": [key["id"]],
@@ -259,7 +271,8 @@ def run(args):
                     result = api.post("/servers", payload)
                 except APIError as exc:
                     if exc.status == 412 and exc.code == "resource_unavailable":
-                        LOG.info("%s lost capacity before order; retrying later", location)
+                        LOG.info("%s in %s lost capacity before order; retrying later",
+                                 server_type, location)
                         STATE.unlink()
                         continue
                     raise
@@ -270,11 +283,12 @@ def run(args):
                         # Only retry if the failed server is actually gone.
                         if api.by_name("servers", name) is None:
                             STATE.unlink()
-                            LOG.info("%s failed placement; retrying later", location)
+                            LOG.info("%s in %s failed placement; retrying later",
+                                     server_type, location)
                             continue
                     raise RuntimeError(f"Creation action failed: {code}; inspect Console.")
                 server = api.get(f"/servers/{result['server']['id']}")["server"]
-                report(api, telegram, name, server, server_type, price)
+                report(api, telegram, name, server, [server_type], price)
                 return
         if args.once:
             return

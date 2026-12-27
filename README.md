@@ -32,7 +32,7 @@ make docker-run ARGS=--provision   # billable
 
 The project directory is mounted into the container, so host and container runs share `.env`, `.hunter.lock` and `.hunter-state.json`.
 
-Default: CX33, Ubuntu 24.04, nbg1 then fsn1 then hel1, single IPv4, max €12/month quoted gross server + IPv4 base price, 60s poll. No backups, separate disks, or installation of OpenClaw. Usage-based charges and future price changes are not covered by the price guard. Change .env before arming if preferred. No live credentials are needed to run tests: `python3 -m unittest -v`.
+Default: CX33, Ubuntu 24.04, nbg1 then fsn1 then hel1, single IPv4, max €12/month quoted gross server + IPv4 base price, 60s poll. No backups, separate disks, or installation of OpenClaw. Usage-based charges and future price changes are not covered by the price guard. Change .env before arming if preferred. `SERVER_TYPE` accepts several types in order of preference, without spaces (`cx33,cx43`): every location is tried for the first type before the next type, the budget applies to all of them, and only one server is ever ordered. No live credentials are needed to run tests: `python3 -m unittest -v`.
 
 Use an always-on machine and tmux or a service manager. If launching from your laptop, it must stay awake. Cancel with Ctrl+C; canceling during creation does not cancel a server order. A successful instance continues to incur charges until deleted.
 
