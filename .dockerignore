@@ -1,0 +1,6 @@
+# Allowlist: secrets and local state never reach the build context.
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!hunter.py
