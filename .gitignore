@@ -1,0 +1,6 @@
+.env
+.hunter-state.json
+.hunter-state.tmp
+.hunter.lock
+__pycache__/
+*.log
